@@ -58,6 +58,6 @@ jobs:
           unzip -Z1 build/Hero-vs-Zombie-release-unsigned.apk | grep -Fx lib/arm64-v8a/libgodot_android.so
       - uses: actions/upload-artifact@v4
         with:
-          name: Hero-vs-Zombie-Release-Unsigned-v4
+          name: Hero-vs-Zombie-Release-Unsigned-v5
           path: build/Hero-vs-Zombie-release-unsigned.apk
           if-no-files-found: error
