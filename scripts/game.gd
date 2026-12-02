@@ -7,6 +7,14 @@ const ARENA = Rect2(28,105,1224,590)
 const MAX_ENEMIES = 72
 const MAX_FX = 110
 const MAX_LOOT = 100
+const Sound = preload("res://scripts/sound.gd")
+var sound = Sound.new()
+var attack_anim: float = 0.0
+var damage_numbers: Array = []
+var hit_flash: float = 0.0
+var move_amount: float = 0.0
+var music_enabled: bool = true
+var effects_enabled: bool = true
 var profile = Profile.new()
 var font = ThemeDB.fallback_font
 var textures: Dictionary = {}
@@ -52,15 +60,32 @@ var dirty = true
 func _ready() -> void:
 	rng.randomize()
 	profile.load_data()
+	music_enabled = profile.music_enabled
+	effects_enabled = profile.effects_enabled
 	for i in range(4):
-		textures["hero"+str(i)] = load("res://assets/hero%d.svg" % i)
+		textures["hero"+str(i)] = load("res://assets/art/hero%d.png" % i)
+		textures["hero"+str(i)+"_walk"] = load("res://assets/art/hero%d_walk.png" % i)
+		textures["skill"+str(i)] = load("res://assets/art/skill%d.png" % i)
 	for key in Catalog.ENEMIES:
-		textures[key] = load("res://assets/%s.svg" % key)
+		textures[key] = load("res://assets/art/%s.png" % key)
+		textures[str(key)+"_walk"] = load("res://assets/art/%s_walk.png" % key)
+	for i in range(5):
+		textures["stage"+str(i)] = load("res://assets/art/stage%d.jpg" % i)
+		textures["arena"+str(i)] = load("res://assets/art/arena%d.jpg" % i)
+	for key in ["lobby","avatar"]:
+		textures[key] = load("res://assets/art/%s.jpg" % key)
+	textures["barricade"] = load("res://assets/art/barricade.png")
+	add_child(sound)
+	sound.music_enabled = music_enabled
+	sound.effects_enabled = effects_enabled
+	sound.play_music("lobby")
 	get_tree().auto_accept_quit = true
 	queue_redraw()
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		if is_instance_valid(sound) and is_instance_valid(sound.music):
+			sound.music.stream_paused = true
 		if profile != null:
 			profile.save_data()
 		if screen == "battle":
@@ -69,9 +94,17 @@ func _notification(what: int) -> void:
 			joy_id = -1
 			attack_id = -1
 
+	elif what == NOTIFICATION_APPLICATION_RESUMED:
+		if is_instance_valid(sound) and is_instance_valid(sound.music):
+			sound.music.stream_paused = false
+
 func start_stage(index: int) -> void:
 	stage_index = index
 	screen = "battle"
+	sound.play_music("combat")
+	damage_numbers.clear()
+	attack_anim = 0.0
+	hit_flash = 0.0
 	paused = false
 	won = false
 	player = Vector2(640,390)
@@ -132,6 +165,13 @@ func tick(dt: float) -> void:
 		profile.save_data()
 	var key_dir = Vector2(float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT))-float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT)),float(Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN))-float(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP)))
 	var motion = (joy + key_dir).limit_length(1.0)
+	move_amount = motion.length()
+	attack_anim = maxf(0.0,attack_anim-dt)
+	hit_flash = maxf(0.0,hit_flash-dt)
+	for i in range(damage_numbers.size()-1,-1,-1):
+		damage_numbers[i].life -= dt
+		if damage_numbers[i].life <= 0.0:
+			damage_numbers.remove_at(i)
 	if absf(motion.x) > 0.05:
 		facing = signf(motion.x)
 	var speed = 232.0 + int(profile.abilities[2])*13.0
@@ -151,7 +191,7 @@ func tick(dt: float) -> void:
 			var target = nearest_enemy(290.0)
 			if not target.is_empty():
 				fx(target.p,70.0,Color("c9a4ff"),0.45,"lightning")
-				target.hp -= 24.0+float(profile.skills[3])*13.0
+				hurt_enemy(target,24.0+float(profile.skills[3])*13.0)
 	update_waves(dt)
 	if screen != "battle":
 		dirty = true
@@ -191,6 +231,7 @@ func update_waves(dt: float) -> void:
 			spawn_clock = 0.0
 			if wave == count:
 				spawn_enemy(Catalog.STAGES[stage_index].boss,true)
+				sound.play_fx("boss")
 			notify("WAVE %d / %d" % [wave,count])
 		return
 	spawn_clock -= dt
@@ -291,6 +332,8 @@ func damage_player(amount: float) -> void:
 		fx(player,44.0,Color("a6e78d"),0.22,"ring")
 		return
 	hp = maxf(0.0,hp-amount)
+	hit_flash = 0.18
+	sound.play_fx("hit")
 	fx(player,32.0,Color("f26e78"),0.3,"ring")
 
 func nearest_enemy(radius: float) -> Dictionary:
@@ -307,6 +350,8 @@ func attack() -> void:
 	if attack_cd > 0.0:
 		return
 	attack_cd = maxf(0.22,0.49-int(profile.abilities[2])*0.018)
+	attack_anim = 0.23
+	sound.play_fx("attack")
 	var target = nearest_enemy(146.0)
 	var direction = Vector2(facing,0)
 	if not target.is_empty():
@@ -317,19 +362,20 @@ func attack() -> void:
 	for e in enemies:
 		var v = Vector2(e.p)-player
 		if v.length() < 110.0+float(e.r) and (v.length() < 55.0 or v.normalized().dot(direction)>0.12):
-			e.hp -= damage
+			hurt_enemy(e,damage)
 			fx(e.p,20.0,Color("ffe5b3"),0.2,"ring")
-	fx(player+direction*38.0,78.0,Color("ffce77"),0.23,"slash",direction.angle())
+	fx(player+direction*38.0,78.0,Color("ff3357"),0.23,"slash",direction.angle())
 
 func hit_radius(center: Vector2, radius: float, damage: float) -> void:
 	for e in enemies:
 		if center.distance_to(e.p) <= radius+float(e.r)*0.3:
-			e.hp -= damage
+			hurt_enemy(e,damage)
 
 func use_skill(i: int) -> void:
 	if cooldowns[i] > 0.0 or paused or screen != "battle":
 		return
 	var s = Catalog.SKILLS[i]
+	sound.play_fx(["nova","frost","aegis","storm"][i])
 	var lv = float(profile.skills[i])
 	cooldowns[i] = maxf(3.0,float(s.cooldown)-(lv-1.0)*0.45)
 	active[i] = float(s.duration)+(lv-1.0)*0.45 if float(s.duration)>0.0 else 0.0
@@ -344,6 +390,7 @@ func use_skill(i: int) -> void:
 
 func kill_enemy(e: Dictionary) -> void:
 	kills += 1
+	sound.play_fx("death")
 	var d = Catalog.ENEMIES[e.kind]
 	profile.add_xp(int(d.xp))
 	fx(e.p,float(e.r)*1.5,Color(d.color),0.4,"burst")
@@ -366,6 +413,7 @@ func drop(p: Vector2, kind: String, amount: int) -> void:
 	loot.append({"p":p,"kind":kind,"amount":amount,"life":35.0})
 
 func collect(kind: String, amount: int) -> void:
+	sound.play_fx(kind)
 	match kind:
 		"coin":
 			profile.coins += amount
@@ -397,6 +445,8 @@ func finish_stage(victory: bool) -> void:
 	if screen != "battle":
 		return
 	won = victory
+	sound.play_music("lobby")
+	sound.play_fx("win" if victory else "lose")
 	if victory:
 		for item in loot:
 			if item.kind != "heal":
@@ -417,10 +467,18 @@ func notify(message: String) -> void:
 	notice = message
 	notice_time = 2.2
 
+func hurt_enemy(e: Dictionary, amount: float) -> void:
+	e.hp -= amount
+	if damage_numbers.size() >= 48:
+		damage_numbers.pop_front()
+	damage_numbers.append({"p":e.p,"amount":int(amount),"life":0.65})
+
 func panel(rect: Rect2, fill: Color, outline: Color=Color("394952"), radius: int=12) -> void:
 	var key = str(fill)+str(outline)+str(radius)
 	if not panel_cache.has(key):
 		var style = StyleBoxFlat.new()
+		style.shadow_color = Color(0.02,0.02,0.08,0.45)
+		style.shadow_size = 4
 		style.bg_color = fill
 		style.border_color = outline
 		style.set_border_width_all(1)
@@ -435,10 +493,12 @@ func centered(value: String, p: Vector2, size: int=22, color: Color=Color("e5edf
 	var width = font.get_string_size(value,HORIZONTAL_ALIGNMENT_LEFT,-1,size).x
 	label_at(value,p-Vector2(width/2.0,0),size,color)
 
-func button(rect: Rect2, title: String, action: String, accent: Color=Color("5ee0c1"), enabled: bool=true, small: bool=false) -> void:
-	var base = Color("20363c") if enabled else Color("252b31")
-	panel(rect,base,accent if enabled else Color("41484e"),10)
-	centered(title,rect.get_center()+Vector2(0,7),17 if small else 22,accent if enabled else Color("77838a"))
+func button(rect: Rect2, title: String, action: String, accent: Color=Color("f05468"), enabled: bool=true, small: bool=false) -> void:
+	var base = Color("721f38") if enabled and action=="stages" else (Color("1b203d") if enabled else Color("171925"))
+	if enabled:
+		draw_rect(rect.grow(2),Color(accent,0.11),false,3.0)
+	panel(rect,base,accent if enabled else Color("36394b"),5)
+	centered(title,rect.get_center()+Vector2(0,7),17 if small else 22,Color("ffffff") if enabled else Color("777c91"))
 	if enabled:
 		buttons.append({"rect":rect,"action":action})
 
@@ -446,21 +506,48 @@ func bar(rect: Rect2, fraction: float, color: Color) -> void:
 	draw_rect(rect,Color("121b23"))
 	draw_rect(Rect2(rect.position,Vector2(rect.size.x*clampf(fraction,0.0,1.0),rect.size.y)),color)
 
-func sprite(key: String, p: Vector2, extent: float, flip: float=1.0, tint: Color=Color.WHITE) -> void:
+func sprite(key: String, p: Vector2, extent: float, flip: float=1.0, tint: Color=Color.WHITE, moving: bool=false) -> void:
 	if not textures.has(key):
 		return
-	draw_set_transform(p,0.0,Vector2(flip,1.0))
-	draw_texture_rect(textures[key],Rect2(Vector2.ONE*-extent/2.0,Vector2.ONE*extent),false,tint)
+	var bounce = sin(elapsed*11.0+p.x*0.02)*0.025 if screen=="battle" else 0.0
+	draw_set_transform(p,0.0,Vector2(flip*(1.0+bounce),1.0-bounce))
+	var dst = Rect2(-extent*0.5,-extent*0.78,extent,extent)
+	if screen=="battle" and moving and textures.has(key+"_walk"):
+		var frame = int(elapsed*10.0+absf(p.x)*0.02)%4
+		draw_texture_rect_region(textures[key+"_walk"],dst,Rect2(frame*256,0,256,256),tint)
+	else:
+		draw_texture_rect(textures[key],dst,false,tint)
 	draw_set_transform(Vector2.ZERO)
+
+func art(key: String, rect: Rect2, tint: Color=Color.WHITE) -> void:
+	if textures.has(key):
+		draw_texture_rect(textures[key],rect,false,tint)
+
+func glow_text(value: String, p: Vector2, size: int, color: Color) -> void:
+	for offset in [Vector2(-2,0),Vector2(2,0),Vector2(0,-2),Vector2(0,2)]:
+		label_at(value,p+offset,size,Color(0.02,0.02,0.07,0.9))
+	label_at(value,p,size,color)
+
+func currency(rect: Rect2, amount: int, gem: bool) -> void:
+	panel(rect,Color(0.04,0.04,0.1,0.86),Color("4d426b"),6)
+	var p = rect.position+Vector2(25,rect.size.y/2.0)
+	if gem:
+		draw_colored_polygon(PackedVector2Array([p+Vector2(0,-14),p+Vector2(12,0),p+Vector2(0,14),p+Vector2(-12,0)]),Color("c19aff"))
+		draw_line(p-Vector2(0,12),p+Vector2(-10,0),Color("f9eaff"),2.0,true)
+	else:
+		draw_circle(p,12,Color("eead37"))
+		draw_arc(p,9,0,TAU,28,Color("ffec94"),2.0,true)
+		centered("$",p+Vector2(0,5),15,Color("fff4c3"))
+	label_at(str(amount),p+Vector2(24,7),21,Color("fff5db") if not gem else Color("eedbff"))
 
 func _draw() -> void:
 	buttons.clear()
 	if screen == "battle":
 		draw_battle()
 	else:
-		draw_rect(Rect2(Vector2.ZERO,SIZE),Color("111d27"))
-		for i in range(13):
-			draw_line(Vector2(i*110-180,720),Vector2(i*110+150,0),Color(0.22,0.32,0.37,0.14),1.0)
+		art("lobby",Rect2(Vector2.ZERO,SIZE),Color.WHITE if screen=="home" else Color(0.40,0.42,0.60,1.0))
+		if screen!="home":
+			draw_rect(Rect2(Vector2.ZERO,SIZE),Color(0.025,0.026,0.09,0.70))
 		draw_header()
 		match screen:
 			"home": draw_home()
@@ -468,107 +555,121 @@ func _draw() -> void:
 			"upgrade": draw_upgrades()
 			"skins": draw_skins()
 			"result": draw_result()
+			"settings": draw_settings()
 	if notice_time > 0.0:
-		panel(Rect2(440,95,400,42),Color("17272e"),Color("5ee0c1"),8)
-		centered(notice,Vector2(640,123),18,Color("e1faf3"))
+		panel(Rect2(420,86,440,45),Color("20172e"),Color("d46379"),5)
+		centered(notice,Vector2(640,115),21,Color("fff0ef"))
 
 func draw_header() -> void:
-	draw_rect(Rect2(0,0,1280,80),Color("172630"))
-	label_at("HERO / ZOMBIE",Vector2(34,48),28,Color("5ee0c1"))
-	label_at("LV. %02d" % profile.level,Vector2(365,37),18)
-	bar(Rect2(365,48,130,7),float(profile.xp)/float(profile.level*100),Color("5ee0c1"))
-	panel(Rect2(796,17,205,45),Color("1c2e38"),Color("45514b"),9)
-	draw_circle(Vector2(819,39),10,Color("f2bc67"))
-	label_at("COINS  %d" % profile.coins,Vector2(837,46),20,Color("f5d190"))
-	panel(Rect2(1016,17,230,45),Color("1c2e38"),Color("4c4565"),9)
-	draw_colored_polygon(PackedVector2Array([Vector2(1040,26),Vector2(1051,39),Vector2(1040,52),Vector2(1029,39)]),Color("c6a7ff"))
-	label_at("GEMS  %d" % profile.gems,Vector2(1060,46),20,Color("d0b6ff"))
-	if screen != "home":
-		button(Rect2(33,91,120,40),"‹  BACK","home",Color("9eb3bd"),true,true)
+	draw_rect(Rect2(0,0,1280,78),Color(0.025,0.025,0.075,0.85))
+	art("avatar",Rect2(22,9,60,60))
+	draw_arc(Vector2(52,39),32,0,TAU,48,Color("d48cff"),2.0,true)
+	label_at("KAEL",Vector2(99,31),22)
+	label_at("Lv. %02d" % profile.level,Vector2(99,57),17,Color("ffd66e"))
+	bar(Rect2(171,47,145,8),float(profile.xp)/float(profile.level*100),Color("f5c35c"))
+	currency(Rect2(805,15,190,46),profile.coins,false)
+	currency(Rect2(1007,15,180,46),profile.gems,true)
+	if screen=="home":
+		button(Rect2(1200,14,59,48),"⚙","settings",Color("9691c9"),true,true)
+	else:
+		button(Rect2(22,90,116,42),"‹  BACK","home",Color("827fc8"),true,true)
 
 func draw_home() -> void:
-	panel(Rect2(34,105,760,460),Color("182a33"),Color("394f55"),18)
-	for i in range(6):
-		draw_arc(Vector2(570,352),100+i*28,0,TAU,72,Color(0.31,0.77,0.67,0.12),2.0,true)
-	sprite("hero"+str(profile.selected_skin),Vector2(567,348),330,1.0)
-	sprite("walker",Vector2(715,430),100,1.0,Color(0.65,0.7,0.7,0.9))
-	sprite("runner",Vector2(680,233),86,-1.0,Color(0.65,0.7,0.7,0.9))
-	label_at("OPERATION  /  01",Vector2(63,159),18,Color("6f9ea0"))
-	label_at("THE LAST",Vector2(63,235),51)
-	label_at("VANGUARD",Vector2(63,294),55,Color("5ee0c1"))
-	label_at("Survive the outbreak.",Vector2(65,350),24)
-	label_at("Become the final defense.",Vector2(65,384),24,Color("9eb3bd"))
-	button(Rect2(64,463,290,65),"START MISSION","stages")
-	panel(Rect2(816,105,430,219),Color("1a2a34"),Color("344853"),14)
-	label_at("HERO LOADOUT",Vector2(839,145),19,Color("9eb3bd"))
-	sprite("hero"+str(profile.selected_skin),Vector2(910,228),126)
-	label_at(Catalog.SKINS[profile.selected_skin].name,Vector2(981,207),21,Color("e4f3f1"))
-	label_at("Level %d" % profile.level,Vector2(981,239),20,Color("5ee0c1"))
-	button(Rect2(971,258,249,44),"CHANGE SKIN","skins",Color("a6bfc7"),true,true)
-	panel(Rect2(816,342,430,223),Color("1a2a34"),Color("344853"),14)
-	label_at("COMBAT LAB",Vector2(839,385),20,Color("9eb3bd"))
-	label_at("Abilities and active skills",Vector2(839,426),25)
-	label_at("Upgrade your permanent stats",Vector2(839,457),18,Color("9eb3bd"))
-	button(Rect2(839,485,381,53),"UPGRADE HERO","upgrade")
-	label_at("CAMPAIGN PROGRESS",Vector2(38,611),18,Color("9eb3bd"))
-	for i in range(5):
-		panel(Rect2(34+i*245,629,225,57),Color("1b3038") if i<=profile.unlocked else Color("202a30"),Color("5ee0c1") if i==profile.unlocked else Color("394952"),8)
-		label_at("%02d  %s" % [i+1,"AVAILABLE" if i<=profile.unlocked else "LOCKED"],Vector2(51+i*245,665),19,Color("b8d9d4") if i<=profile.unlocked else Color("788a91"))
+	draw_rect(Rect2(0,78,280,642),Color(0.035,0.03,0.09,0.78))
+	button(Rect2(24,112,232,64),"▶  PLAY","stages",Color("ff5365"))
+	button(Rect2(24,193,232,54),"HERO","skins",Color("777bb7"))
+	button(Rect2(24,260,232,54),"UPGRADE","upgrade",Color("777bb7"))
+	button(Rect2(24,327,232,54),"CAMPAIGN","stages",Color("777bb7"))
+	button(Rect2(24,394,232,54),"SETTINGS","settings",Color("777bb7"))
+	glow_text("HERO",Vector2(301,198),82,Color("f6f6ff"))
+	glow_text("VS",Vector2(425,244),31,Color("ffffff"))
+	glow_text("ZOMBIE",Vector2(301,322),88,Color("ff294d"))
+	glow_text("THE LAST VANGUARD",Vector2(309,365),24,Color("e7c6ed"))
+	panel(Rect2(303,569,570,110),Color(0.045,0.04,0.11,0.88),Color("644a86"),6)
+	label_at("CAMPAIGN  /  %02d" % (profile.unlocked+1),Vector2(321,599),18,Color("a9b1e0"))
+	label_at(Catalog.STAGES[profile.unlocked].name,Vector2(321,633),25)
+	label_at("%d stages unlocked" % (profile.unlocked+1),Vector2(321,657),17,Color("bdabd2"))
+	button(Rect2(24,620,232,58),"DEPLOY","stages",Color("ec3d55"))
 
 func draw_stages() -> void:
-	label_at("SELECT YOUR MISSION",Vector2(183,125),31)
-	for i in range(Catalog.STAGES.size()):
+	label_at("CAMPAIGN  /  STAGE SELECT",Vector2(160,124),29)
+	for i in range(5):
 		var s = Catalog.STAGES[i]
-		var y = 155+i*103
+		var x = 29+i*247
 		var open_stage = i<=profile.unlocked
-		panel(Rect2(34,y,1212,91),Color("1b2c36"),Color("4e7777") if open_stage else Color("36454d"),10)
-		draw_rect(Rect2(46,y+10,82,71),Color(s.color))
-		centered("%02d" % (i+1),Vector2(87,y+56),32,Color("e4efee"))
-		label_at(s.name,Vector2(152,y+32),24)
-		label_at(s.desc+"  /  %d waves" % s.waves,Vector2(152,y+62),18,Color("a3b6bd"))
-		sprite(s.boss,Vector2(831,y+46),83)
-		label_at("+%d coins" % s.reward,Vector2(899,y+52),20,Color("f4c77e"))
-		button(Rect2(1052,y+19,171,53),"DEPLOY" if open_stage else "LOCKED","stage:%d" % i,Color("5ee0c1"),open_stage,true)
+		var accent = Color("66c9ff") if open_stage else Color("625577")
+		var r = Rect2(x,172,234,500)
+		panel(r,Color("101228"),accent,8)
+		art("stage"+str(i),Rect2(x+6,179,222,302),Color.WHITE if open_stage else Color(0.42,0.4,0.55,1.0))
+		draw_rect(Rect2(x+6,436,222,45),Color(0.025,0.025,0.08,0.72))
+		centered("STAGE %02d" % (i+1),Vector2(x+117,468),21,accent)
+		var parts = str(s.name).split(" ")
+		var first = str(parts[0])
+		var rest = " ".join(parts.slice(1))
+		centered(first,Vector2(x+117,516),21)
+		centered(rest,Vector2(x+117,543),21)
+		centered("%d waves  /  %d coins" % [s.waves,s.reward],Vector2(x+117,576),15,Color("f2c76b"))
+		button(Rect2(x+12,605,210,49),"DEPLOY" if open_stage else "LOCKED","stage:%d" % i,accent,open_stage,true)
 
 func draw_upgrades() -> void:
-	label_at("COMBAT LAB",Vector2(184,125),31)
-	label_at("PERMANENT ABILITIES",Vector2(36,171),19,Color("9eb3bd"))
-	label_at("ACTIVE SKILLS",Vector2(658,171),19,Color("9eb3bd"))
-	var descs = ["+22 maximum HP per rank","+7 attack damage per rank","Movement and attack speed","Higher rare drop probability"]
+	label_at("UPGRADE & SKILL",Vector2(160,124),30)
+	panel(Rect2(28,151,1224,92),Color("12152f"),Color("62558c"),6)
+	label_at("LEVEL HERO",Vector2(51,183),18,Color("d2c5f9"))
+	label_at("Lv. %d  →  Lv. %d" % [profile.level,profile.level+1],Vector2(51,217),26)
+	bar(Rect2(330,186,690,13),float(profile.xp)/float(profile.level*100),Color("38e3ec"))
+	label_at("EXP  %d / %d" % [profile.xp,profile.level*100],Vector2(330,221),18,Color("d8ccea"))
+	label_at("ABILITY",Vector2(31,282),22,Color("c7baf0"))
+	label_at("ACTIVE SKILL",Vector2(651,282),22,Color("c7baf0"))
+	var descs = ["+22 maximum HP","+7 attack damage","Movement / attack speed","Rare drop chance"]
 	for i in range(4):
-		var y = 187+i*120
+		var y = 299+i*99
 		var lv = int(profile.abilities[i])
 		var slv = int(profile.skills[i])
-		var s = Catalog.SKILLS[i]
-		panel(Rect2(34,y,590,109),Color("1b2c36"),Color("394952"),10)
-		label_at(Catalog.ABILITIES[i]+"  /  LV %d" % lv,Vector2(53,y+32),23)
-		label_at(descs[i],Vector2(53,y+60),17,Color("9eb3bd"))
-		bar(Rect2(53,y+79,245,6),float(lv)/10.0,Color("5ee0c1"))
+		var sk = Catalog.SKILLS[i]
+		panel(Rect2(28,y,598,92),Color("15172e"),Color("4f496f"),5)
+		label_at(Catalog.ABILITIES[i]+"  /  Lv. %d" % lv,Vector2(46,y+30),21)
+		label_at(descs[i],Vector2(46,y+57),17,Color("a7a9cf"))
+		bar(Rect2(46,y+70,240,7),float(lv)/10.0,Color("38e3ec"))
 		var cost = 80+lv*55
-		button(Rect2(424,y+30,180,50),"MAX" if lv>=10 else "%d COINS" % cost,"ability:%d" % i,Color("5ee0c1"),lv<10 and profile.coins>=cost,true)
-		panel(Rect2(656,y,590,109),Color("1b2c36"),Color("394952"),10)
-		label_at(s.name+"  /  LV %d" % slv,Vector2(675,y+29),21,Color(s.color))
-		label_at(s.desc,Vector2(675,y+55),16,Color("a4b6be"))
-		var detail = "DMG %d" % (65+slv*22) if i==0 else "DURATION %.1fs" % (float(s.duration)+(slv-1)*0.45)
-		label_at(detail+"  /  CD %.1fs" % maxf(3.0,float(s.cooldown)-(slv-1)*0.45),Vector2(675,y+81),16,Color("d3e4e8"))
+		button(Rect2(442,y+21,170,51),"MAX" if lv>=10 else "%d COINS" % cost,"ability:%d" % i,Color("b189ff"),lv<10 and profile.coins>=cost,true)
+		panel(Rect2(648,y,604,92),Color("15172e"),Color("4f496f"),5)
+		art("skill"+str(i),Rect2(658,y+10,72,72))
+		label_at(sk.name+" / Lv. %d" % slv,Vector2(743,y+29),19,Color(sk.color))
+		var detail = "DMG %d" % (65+slv*22) if i==0 else "DURATION %.1fs" % (float(sk.duration)+(slv-1)*0.45)
+		label_at(detail+" / CD %.1fs" % maxf(3.0,float(sk.cooldown)-(slv-1)*0.45),Vector2(743,y+58),15,Color("d6cee9"))
 		var skill_cost = 70+slv*45
-		button(Rect2(1046,y+30,180,50),"MAX" if slv>=10 else "%d COINS" % skill_cost,"skillup:%d" % i,Color(s.color),slv<10 and profile.coins>=skill_cost,true)
+		button(Rect2(1070,y+21,166,51),"MAX" if slv>=10 else "%d COINS" % skill_cost,"skillup:%d" % i,Color(sk.color),slv<10 and profile.coins>=skill_cost,true)
 
 func draw_skins() -> void:
-	label_at("HERO ARMORY",Vector2(182,125),31)
+	label_at("HERO  /  KAEL",Vector2(160,124),30)
+	art("lobby",Rect2(30,149,718,533))
+	draw_rect(Rect2(30,149,718,533),Color(0.04,0.03,0.10,0.13))
+	panel(Rect2(766,150,486,175),Color("14162f"),Color("6a5c93"),6)
+	label_at("KAEL  /  ASSAULT",Vector2(789,185),28,Color("ffca67"))
+	label_at("Lv. %d     HP %d" % [profile.level,120+profile.level*9+int(profile.abilities[0])*22],Vector2(789,225),23)
+	label_at("ATK %d     SPD %d" % [23+profile.level*3+int(profile.abilities[1])*7,232+int(profile.abilities[2])*13],Vector2(789,263),21,Color("e0cdea"))
+	label_at("SKINS",Vector2(788,306),17,Color("b3a8e3"))
 	for i in range(4):
-		var s = Catalog.SKINS[i]
-		var x = 34+i*306
-		var accent = Color(s.color)
-		panel(Rect2(x,166,290,503),Color("1b2c36"),accent if profile.selected_skin==i else Color("394952"),14)
-		for r in [75,92,109]:
-			draw_arc(Vector2(x+145,354),r,0,TAU,48,Color(accent,0.2),2.0,true)
-		sprite("hero"+str(i),Vector2(x+145,354),224)
-		centered(s.name,Vector2(x+145,510),22,accent)
-		centered(s.desc,Vector2(x+145,545),16,Color("a6b7be"))
+		var sk = Catalog.SKINS[i]
+		var y = 339+i*84
+		var accent = Color(sk.color)
+		panel(Rect2(766,y,486,77),Color("15172f"),accent if i==profile.selected_skin else Color("484566"),6)
+		art("hero"+str(i),Rect2(775,y+2,73,73))
+		label_at(sk.name,Vector2(858,y+29),18,accent)
+		label_at(sk.desc,Vector2(858,y+54),13,Color("a5a5c6"))
 		var owned = profile.owned.has(i)
-		var title = "EQUIPPED" if profile.selected_skin==i else ("EQUIP" if owned else "%d GEMS" % s.price)
-		button(Rect2(x+20,598,250,49),title,"skin:%d" % i,accent,profile.selected_skin!=i and (owned or profile.gems>=int(s.price)),true)
+		var title = "EQUIPPED" if profile.selected_skin==i else ("EQUIP" if owned else "%d GEMS" % sk.price)
+		button(Rect2(1122,y+17,117,44),title,"skin:%d" % i,accent,profile.selected_skin!=i and (owned or profile.gems>=int(sk.price)),true)
+
+func draw_settings() -> void:
+	label_at("SETTINGS",Vector2(160,124),30)
+	panel(Rect2(270,190,740,350),Color("14162e"),Color("62538b"),8)
+	label_at("AUDIO",Vector2(300,242),24,Color("c7baf0"))
+	label_at("Music",Vector2(300,320),25)
+	button(Rect2(770,279,200,58),"ON" if music_enabled else "OFF","music",Color("86b6ff"))
+	label_at("Sound effects",Vector2(300,414),25)
+	button(Rect2(770,373,200,58),"ON" if effects_enabled else "OFF","sfx",Color("86b6ff"))
+	button(Rect2(300,462,670,52),"RETURN","home",Color("9c82dc"))
 
 func draw_result() -> void:
 	panel(Rect2(355,155,570,500),Color("1a2c36"),Color("5ee0c1") if won else Color("ed7e81"),18)
@@ -581,28 +682,21 @@ func draw_result() -> void:
 	button(Rect2(403,547,474,55),"RETURN TO BASE","home",Color("a2b9c2"))
 
 func draw_battle() -> void:
-	var base = Color(Catalog.STAGES[stage_index].color)
-	draw_rect(Rect2(Vector2.ZERO,SIZE),Color("101a22"))
-	draw_rect(ARENA,base.darkened(0.48))
-	for x in range(28,1253,48):
-		draw_line(Vector2(x,105),Vector2(x,695),Color(base.lightened(0.3),0.22),1.0)
-	for y in range(105,696,48):
-		draw_line(Vector2(28,y),Vector2(1252,y),Color(base.lightened(0.3),0.22),1.0)
-	for p in scenery:
-		draw_line(p,p+Vector2(12,3),Color(base.lightened(0.18),0.5),2.0)
+	art("arena"+str(stage_index),Rect2(Vector2.ZERO,SIZE))
 	for r in obstacles:
-		draw_rect(Rect2(r.position+Vector2(5,6),r.size),Color(0.02,0.04,0.06,0.55))
-		draw_rect(r,base.lightened(0.13))
-		draw_rect(r,base.lightened(0.36),false,2.0)
-		for i in range(3):
-			draw_line(r.position+Vector2(10+i*18,8),r.position+Vector2(10+i*18,r.size.y-8),base.darkened(0.3),3.0)
+		art("barricade",Rect2(r.position-Vector2(11,19),r.size+Vector2(22,30)))
+	for i in range(24):
+		var p = Vector2(fmod(float(i)*211.0+elapsed*13.0,1280.0),fmod(float(i)*97.0-elapsed*27.0+7200.0,720.0))
+		draw_circle(p,1.5+float(i%3)*0.6,Color(1.0,0.34,0.12,0.35+0.22*sin(elapsed*4.0+float(i))))
 	if active[1]>0.0:
 		var rad = 142.0+float(profile.skills[1])*9.0
-		draw_circle(player,rad,Color(0.25,0.72,1.0,0.12))
+		draw_circle(player,rad,Color(0.12,0.49,1.0,0.22))
+		draw_arc(player,rad-4,0,TAU,64,Color(0.24,0.7,1.0,0.25),15.0,true)
 		draw_arc(player,rad,elapsed,elapsed+TAU,64,Color("72d8ff"),2.0,true)
 		for i in range(12):
 			var at = player+Vector2.from_angle(elapsed*0.8+i*TAU/12.0)*rad*0.89
-			draw_line(at-Vector2(5,0),at+Vector2(5,0),Color("8ce1ff"),2.0,true)
+			var v = Vector2.from_angle(elapsed*0.8+i*TAU/12.0)
+			draw_colored_polygon(PackedVector2Array([at-v.orthogonal()*10.0,at+v*26.0,at+v.orthogonal()*10.0]),Color(0.38,0.82,1.0,0.8))
 	for item in loot:
 		var p = Vector2(item.p)+Vector2(0,sin(elapsed*5.0+float(item.p.x))*3.0)
 		match item.kind:
@@ -621,17 +715,27 @@ func draw_battle() -> void:
 			draw_arc(e.p,125.0+float(e.r),0,TAU,48,Color("ed725a"),3.0,true)
 		var flip = 1.0 if player.x>=e.p.x else -1.0
 		var bob = sin(elapsed*7.0+float(e.phase))*2.5
-		sprite(e.kind,Vector2(e.p)+Vector2(0,bob),float(e.r)*2.7,flip)
+		draw_set_transform(Vector2(e.p)+Vector2(0,12),0.0,Vector2(1.0,0.33))
+		draw_circle(Vector2.ZERO,float(e.r)*0.85,Color(0.0,0.0,0.03,0.50))
+		draw_set_transform(Vector2.ZERO)
+		sprite(e.kind,Vector2(e.p)+Vector2(0,bob),float(e.r)*(3.3 if e.boss else 2.9),flip,Color.WHITE,e.tell<=0.0 and player.distance_to(e.p)>float(e.r)+24.0)
 		if e.hp<e.max_hp or e.boss:
 			bar(Rect2(e.p-Vector2(float(e.r),float(e.r)*1.35),Vector2(float(e.r)*2.0,5)),float(e.hp)/float(e.max_hp),Color("ef7774"))
 	for s in shots:
 		draw_circle(s.p,12,Color(0.55,0.9,0.22,0.24))
 		draw_circle(s.p,6,Color("c3f57e"))
 	var bob = sin(elapsed*11.0)*2.3 if joy.length()>0.1 or Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_D) else sin(elapsed*3.0)*1.2
-	sprite("hero"+str(profile.selected_skin),player+Vector2(0,bob),86.0,facing)
+	draw_set_transform(player+Vector2(0,15),0.0,Vector2(1.0,0.32))
+	draw_circle(Vector2.ZERO,34.0,Color(0.0,0.0,0.03,0.55))
+	draw_set_transform(Vector2.ZERO)
+	var attack_shift = sin(attack_anim/0.23*PI)*9.0*facing
+	sprite("hero"+str(profile.selected_skin),player+Vector2(attack_shift,bob),126.0,facing,Color("ff999c") if hit_flash>0.0 else Color.WHITE,move_amount>0.05)
 	if active[2]>0.0:
-		draw_circle(player,55,Color(0.45,0.95,0.47,0.14))
-		draw_arc(player,55,0,TAU,48,Color("a6e78d"),3.0,true)
+		draw_circle(player,63,Color(1.0,0.65,0.10,0.16))
+		draw_arc(player,63,0,TAU,48,Color(1.0,0.60,0.12,0.28),14.0,true)
+		draw_arc(player,63,0,TAU,48,Color("ffdd82"),3.0,true)
+		for i in range(6):
+			draw_arc(player,54.0,float(i)*TAU/6.0+elapsed,float(i)*TAU/6.0+elapsed+0.38,10,Color("fff2a8"),2.5,true)
 	if active[3]>0.0:
 		for i in range(3):
 			var p = player+Vector2.from_angle(elapsed*3.0+i*TAU/3.0)*73.0
@@ -644,7 +748,14 @@ func draw_battle() -> void:
 		var r = float(e.r)
 		match e.kind:
 			"slash":
-				draw_arc(p,r*0.7,float(e.angle)-1.0,float(e.angle)+1.0,20,c,10.0*t,true)
+				for k in range(4):
+					draw_arc(p,r*(0.62+0.04*k),float(e.angle)-1.4,float(e.angle)+1.4,32,Color(c,0.18*t+float(k)*0.11*t),float(20-k*5)*t+1.0,true)
+				draw_arc(p,r*0.77,float(e.angle)-1.2,float(e.angle)+1.2,32,Color(1.0,0.92,0.90,t),2.0,true)
+			"nova":
+				for k in range(3):
+					var rr = r*(1.0-0.48*t)+float(k)*5.0
+					draw_arc(p,rr,elapsed*6.0+float(k),elapsed*6.0+float(k)+TAU*0.82,60,Color(c,0.4*t),10.0-float(k)*3.0,true)
+					draw_arc(p,rr,elapsed*6.0+float(k),elapsed*6.0+float(k)+TAU*0.82,60,Color(1.0,0.94,0.96,t),1.5,true)
 			"lightning":
 				draw_polyline(PackedVector2Array([p+Vector2(-10,-r),p+Vector2(13,-r*0.6),p+Vector2(-8,-r*0.4),p]),c,5.0,true)
 			"burst":
@@ -653,6 +764,11 @@ func draw_battle() -> void:
 					draw_circle(p+v*r*(1.0-t),3.0*t+1.0,c)
 			_:
 				draw_arc(p,r*(1.0-0.6*t),0,TAU,48,c,4.0*t+1.0,true)
+	for number in damage_numbers:
+		var np = Vector2(number.p)+Vector2(-14,-38-(0.65-float(number.life))*60.0)
+		glow_text(str(number.amount),np,22,Color("fff4dd"))
+	if hit_flash>0.0:
+		draw_rect(Rect2(Vector2.ZERO,SIZE),Color(0.85,0.05,0.15,hit_flash*0.28))
 	draw_battle_hud()
 	if paused:
 		draw_rect(Rect2(Vector2.ZERO,SIZE),Color(0.03,0.06,0.09,0.8))
@@ -663,41 +779,53 @@ func draw_battle() -> void:
 		button(Rect2(445,401,390,63),"RETURN TO BASE","quit",Color("e6a4a4"))
 
 func draw_battle_hud() -> void:
-	draw_rect(Rect2(0,0,1280,100),Color("16252e"))
-	label_at("HERO  /  LV %d" % profile.level,Vector2(25,31),19,Color("cfe6df"))
-	bar(Rect2(25,43,285,13),hp/max_hp,Color("65d29e"))
-	label_at("%d / %d HP" % [int(hp),int(max_hp)],Vector2(25,79),17,Color("a7bdbd"))
-	centered("WAVE %d / %d" % [wave,Catalog.STAGES[stage_index].waves],Vector2(640,36),26)
-	centered(Catalog.STAGES[stage_index].name,Vector2(640,64),17,Color("9eb3bd"))
-	label_at("COINS %d   GEMS %d" % [earned_coins,earned_gems],Vector2(900,32),18,Color("f1cb8d"))
-	label_at("KILLS %d" % kills,Vector2(900,66),18,Color("b9c7ce"))
-	button(Rect2(1196,20,62,60),"II","pause",Color("b9c7ce"),true,true)
+	panel(Rect2(16,13,354,78),Color(0.02,0.025,0.075,0.84),Color("5b5079"),8)
+	art("avatar",Rect2(24,20,63,63))
+	label_at("Lv. %d  KAEL" % profile.level,Vector2(99,39),20)
+	bar(Rect2(99,50,253,14),hp/max_hp,Color("65f094"))
+	centered("%d / %d" % [int(hp),int(max_hp)],Vector2(225,82),15,Color("e9fff2"))
+	panel(Rect2(479,13,322,70),Color(0.02,0.025,0.075,0.84),Color("5b5079"),8)
+	centered("WAVE %d / %d" % [wave,Catalog.STAGES[stage_index].waves],Vector2(640,42),25)
+	centered("%02d:%02d" % [int(elapsed/60.0),int(elapsed)%60],Vector2(640,67),17,Color("d6cbe9"))
+	panel(Rect2(911,13,278,70),Color(0.02,0.025,0.075,0.84),Color("5b5079"),8)
+	label_at("KILLS %d" % kills,Vector2(925,39),22,Color("ff9d9d"))
+	label_at("COIN %d   GEM %d" % [earned_coins,earned_gems],Vector2(925,67),17,Color("ffe5a0"))
+	button(Rect2(1203,17,58,61),"Ⅱ","pause",Color("b9b4e5"),true,true)
 	for e in enemies:
 		if e.boss:
-			bar(Rect2(425,83,430,7),float(e.hp)/float(e.max_hp),Color("ed7774"))
+			panel(Rect2(363,91,554,41),Color("251126"),Color("ed3858"),3)
+			centered("BOSS  /  "+str(e.kind).to_upper(),Vector2(640,109),16,Color("ffdfdf"))
+			bar(Rect2(377,115,526,9),float(e.hp)/float(e.max_hp),Color("ff284d"))
 			break
 	var j = joy_origin if joy_id!=-1 else Vector2(135,590)
-	draw_circle(j,72,Color(0.06,0.12,0.17,0.72))
-	draw_arc(j,72,0,TAU,48,Color(0.6,0.78,0.8,0.55),2.0,true)
-	draw_circle(j+joy*52.0,29,Color(0.35,0.72,0.71,0.85))
-	centered("MOVE",j+Vector2(0,100),15,Color("c2d3d7"))
-	var a = Vector2(1176,600)
-	draw_circle(a,55,Color(0.32,0.24,0.16,0.87))
-	draw_arc(a,55,0,TAU,48,Color("f4c272"),3.0,true)
-	centered("ATTACK",a+Vector2(0,7),19,Color("ffe4b5"))
+	draw_circle(j,77,Color(0.025,0.04,0.13,0.64))
+	draw_arc(j,77,0,TAU,64,Color("61c8ff"),2.0,true)
+	for k in range(4):
+		var v = Vector2.from_angle(float(k)*PI/2.0)
+		var q = j+v*62.0
+		draw_colored_polygon(PackedVector2Array([q+v*7,q-v*4+v.orthogonal()*6,q-v*4-v.orthogonal()*6]),Color(0.44,0.74,1.0,0.5))
+	draw_circle(j+joy*52.0,27,Color(0.36,0.68,0.95,0.8))
+	var a = Vector2(1180,607)
+	draw_circle(a,60,Color(0.75,0.05,0.18,0.22))
+	draw_circle(a,54,Color(0.38,0.03,0.13,0.9))
+	draw_arc(a,54,0,TAU,64,Color("ff3d5e"),5.0,true)
+	draw_arc(a,50,0,TAU,64,Color("ffbdc4"),2.0,true)
+	draw_line(a+Vector2(-20,23),a+Vector2(25,-25),Color.WHITE,9.0,true)
+	draw_line(a+Vector2(-23,5),a+Vector2(2,28),Color.WHITE,5.0,true)
 	buttons.append({"rect":Rect2(a-Vector2(55,55),Vector2(110,110)),"action":"attack"})
-	var positions = [Vector2(1046,601),Vector2(1080,494),Vector2(1176,478),Vector2(964,544)]
-	var names = ["NOVA","FROST","AEGIS","STORM"]
+	var positions = [Vector2(1042,613),Vector2(1081,508),Vector2(1190,482),Vector2(944,555)]
 	for i in range(4):
 		var p = positions[i]
 		var c = Color(Catalog.SKILLS[i].color)
-		draw_circle(p,43,Color(0.06,0.12,0.17,0.88))
-		draw_arc(p,43,0,TAU,40,c if cooldowns[i]<=0.0 else Color("5a6571"),2.5,true)
+		draw_circle(p,46,Color(c,0.18))
+		art("skill"+str(i),Rect2(p-Vector2(34,34),Vector2(68,68)),Color(0.36,0.36,0.48) if cooldowns[i]>0.0 else Color.WHITE)
+		draw_arc(p,43,0,TAU,48,c if cooldowns[i]<=0.0 else Color("77728d"),3.0,true)
+		if cooldowns[i]>0.0:
+			draw_circle(p,36,Color(0.02,0.02,0.08,0.42))
+			centered("%.1f" % cooldowns[i],p+Vector2(0,8),25,Color.WHITE)
 		if active[i]>0.0:
-			draw_arc(p,39,0,TAU,36,c,4.0,true)
-		centered("%.1f" % cooldowns[i] if cooldowns[i]>0.0 else names[i],p+Vector2(0,5),16,c)
-		if active[i]>0.0:
-			centered("%.1fs" % active[i],p+Vector2(0,24),13,c)
+			draw_arc(p,47,0,TAU,36,c,4.0,true)
+			centered("%.1fs" % active[i],p+Vector2(0,59),14,c)
 		buttons.append({"rect":Rect2(p-Vector2(43,43),Vector2(86,86)),"action":"cast:%d" % i})
 
 func _input(event: InputEvent) -> void:
@@ -757,6 +885,8 @@ func toggle_pause() -> void:
 	attack_id = -1
 
 func activate(action: String) -> void:
+	if not action.begins_with("cast:"):
+		sound.play_fx("click")
 	if action.begins_with("stage:"):
 		var index = int(action.get_slice(":",1))
 		if index<=profile.unlocked:
@@ -782,12 +912,23 @@ func activate(action: String) -> void:
 		notify("SKIN EQUIPPED")
 	else:
 		match action:
-			"home","stages","upgrade","skins": screen = action
+			"home","stages","upgrade","skins","settings": screen = action
+			"music":
+				music_enabled = not music_enabled
+				sound.set_music_enabled(music_enabled)
+				profile.music_enabled = music_enabled
+				profile.save_data()
+			"sfx":
+				effects_enabled = not effects_enabled
+				sound.effects_enabled = effects_enabled
+				profile.effects_enabled = effects_enabled
+				profile.save_data()
 			"pause","resume": toggle_pause()
 			"quit":
 				profile.save_data()
 				paused = false
 				screen = "home"
+				sound.play_music("lobby")
 			"next": start_stage(mini(stage_index+1,4))
 			"retry": start_stage(stage_index)
 	buttons.clear()

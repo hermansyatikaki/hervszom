@@ -10,6 +10,8 @@ var selected_skin: int = 0
 var owned: Array = [0]
 var skills: Array = [1,1,1,1]
 var abilities: Array = [0,0,0,0]
+var music_enabled: bool = true
+var effects_enabled: bool = true
 
 func load_data() -> void:
 	if not FileAccess.file_exists(PATH):
@@ -20,6 +22,8 @@ func load_data() -> void:
 	var data = JSON.parse_string(file.get_as_text())
 	if not data is Dictionary:
 		return
+	music_enabled = bool(data.get("music_enabled",true))
+	effects_enabled = bool(data.get("effects_enabled",true))
 	coins = maxi(0,int(data.get("coins",180)))
 	gems = maxi(0,int(data.get("gems",0)))
 	level = maxi(1,int(data.get("level",1)))
@@ -48,7 +52,7 @@ func save_data() -> void:
 	var file = FileAccess.open(PATH + ".tmp", FileAccess.WRITE)
 	if file == null:
 		return
-	file.store_string(JSON.stringify({"coins":coins,"gems":gems,"level":level,"xp":xp,"unlocked":unlocked,"selected_skin":selected_skin,"owned":owned,"skills":skills,"abilities":abilities}))
+	file.store_string(JSON.stringify({"coins":coins,"gems":gems,"level":level,"xp":xp,"unlocked":unlocked,"selected_skin":selected_skin,"owned":owned,"skills":skills,"abilities":abilities,"music_enabled":music_enabled,"effects_enabled":effects_enabled}))
 	file.close()
 	DirAccess.rename_absolute(ProjectSettings.globalize_path(PATH + ".tmp"),ProjectSettings.globalize_path(PATH))
 

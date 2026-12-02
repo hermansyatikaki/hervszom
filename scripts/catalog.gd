@@ -17,9 +17,9 @@ const ENEMIES = {
 	"architect":{"hp":850.0,"speed":58.0,"damage":28.0,"radius":58.0,"xp":150,"color":"9a8ce9"}
 }
 const SKILLS = [
-	{"name":"BLADE NOVA","desc":"Radial slash • instant damage","color":"ffb85e","cooldown":7.0,"duration":0.0},
+	{"name":"BLADE NOVA","desc":"Radial slash • instant damage","color":"ff4765","cooldown":7.0,"duration":0.0},
 	{"name":"FROST FIELD","desc":"Persistent slowing field","color":"72d8ff","cooldown":13.0,"duration":4.0},
-	{"name":"AEGIS","desc":"Temporary damage immunity","color":"a6e78d","cooldown":17.0,"duration":3.0},
+	{"name":"AEGIS","desc":"Temporary damage immunity","color":"ffcb5c","cooldown":17.0,"duration":3.0},
 	{"name":"THUNDER ORBIT","desc":"Periodic lightning strikes","color":"c9a4ff","cooldown":19.0,"duration":5.0}
 ]
 const SKINS = [
