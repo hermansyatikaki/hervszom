@@ -46,7 +46,7 @@ jobs:
           set -o pipefail
           godot --headless --path . --editor --import 2>&1 | tee /tmp/import.log
           if grep -E 'SCRIPT ERROR|Parse Error' /tmp/import.log; then exit 1; fi
-          godot --headless --path . --quit-after 10 2>&1 | tee /tmp/startup.log
+          godot --headless --verbose --path . --script res://tests/startup.gd 2>&1 | tee /tmp/startup.log
           if grep -E 'SCRIPT ERROR|Parse Error|ERROR:' /tmp/startup.log; then exit 1; fi
           godot --headless --path . --export-release Android build/Hero-vs-Zombie-release-unsigned.apk 2>&1 | tee /tmp/export.log
           if grep -E 'SCRIPT ERROR|Parse Error' /tmp/export.log; then exit 1; fi
@@ -60,6 +60,6 @@ jobs:
           unzip -Z1 build/Hero-vs-Zombie-release-unsigned.apk | grep -Fx lib/arm64-v8a/libgodot_android.so
       - uses: actions/upload-artifact@v4
         with:
-          name: Hero-vs-Zombie-Release-Unsigned-v6
+          name: Hero-vs-Zombie-Release-Unsigned-v7
           path: build/Hero-vs-Zombie-release-unsigned.apk
           if-no-files-found: error

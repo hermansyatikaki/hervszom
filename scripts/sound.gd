@@ -50,3 +50,21 @@ func play_fx(key: String) -> void:
 			voice.stream = clips[key]
 			voice.play()
 			return
+
+
+func shutdown() -> void:
+	if is_instance_valid(music):
+		if music.finished.is_connected(_restart_music):
+			music.finished.disconnect(_restart_music)
+		music.stop()
+		music.stream = null
+	for voice in voices:
+		if is_instance_valid(voice):
+			voice.stop()
+			voice.stream = null
+	voices.clear()
+	clips.clear()
+	current_track = ""
+
+func _exit_tree() -> void:
+	shutdown()
